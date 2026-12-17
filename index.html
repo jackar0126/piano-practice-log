@@ -1,0 +1,1532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1f5c48" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="练琴记录" />
+  <title>练琴记录</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
+</head>
+<body>
+  <div id="app" class="app-shell" v-cloak>
+    <!-- 顶部轻提示 -->
+    <div v-if="toastMessage" class="toast-banner" role="status">{{ toastMessage }}</div>
+
+    <!-- 顶部栏（收琴态隐藏常规标题栏，交由干净的「收琴」页头展示） -->
+    <header v-if="!(activeTab === 'practice' && practiceStage === 'finishing')" class="top-bar">
+      <div class="app-title">
+        <span class="piano-badge" aria-hidden="true">🎹</span>
+        <span>练琴记录</span>
+      </div>
+      <button
+        v-if="activeTab === 'practice' && practiceStage === 'idle'"
+        type="button"
+        class="top-action-btn"
+        data-testid="btn-open-manual-home"
+        @click="openManualEntryModal()"
+      >
+        + 补录
+      </button>
+      <button
+        v-else-if="activeTab === 'records'"
+        type="button"
+        class="top-action-btn"
+        data-testid="btn-open-manual-records"
+        @click="openManualEntryModal(selectedCalendarDate)"
+      >
+        + 补录
+      </button>
+    </header>
+
+    <!-- ==================== 页面 1：练琴（首页） ==================== -->
+    <main v-if="activeTab === 'practice'" class="page-content">
+
+      <!-- 状态 A/B/C：准备练琴、正在练琴、休息中 -->
+      <template v-if="practiceStage !== 'finishing'">
+
+        <!-- 准备练琴时：顶部显示最近一场留下的「下次先练」（首次或上次没写时不展示旧任务） -->
+        <section
+          v-if="practiceStage === 'idle' && latestTaskInfo.nextTask"
+          class="next-task-banner"
+          data-testid="home-next-task-banner"
+        >
+          <div class="next-task-label">
+            <span>上次留下的任务 · 下次先练</span>
+            <span v-if="latestTaskInfo.fromSession">{{ latestTaskInfo.fromSession.localDate }}</span>
+          </div>
+          <div class="next-task-text" data-testid="home-next-task-text">{{ latestTaskInfo.nextTask }}</div>
+        </section>
+
+        <!-- 琴凳主控卡片 -->
+        <section
+          class="timer-hero"
+          :class="{
+            'is-running': practiceStage === 'running',
+            'is-paused': practiceStage === 'paused'
+          }"
+        >
+          <!-- 准备练琴态 -->
+          <template v-if="practiceStage === 'idle'">
+            <button
+              type="button"
+              class="primary-btn"
+              data-testid="btn-start-practice"
+              @click="handleStartPractice(null)"
+            >
+              ▶ 开始练琴
+            </button>
+          </template>
+
+          <!-- 正在练琴态 -->
+          <template v-else-if="practiceStage === 'running'">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span class="status-pill running">
+                <span class="pulse-dot"></span>
+                正在练琴
+              </span>
+              <span style="font-size: 12px; color: var(--text-muted);">总时长</span>
+            </div>
+            <div class="clock-display" data-testid="live-total-clock">
+              {{ formatClock(liveMetrics.totalEffectiveSeconds) }}
+            </div>
+
+            <div class="active-sub-banner" data-testid="active-sub-banner">
+              <span class="active-sub-name">
+                {{ draft.activeTargetKey ? getTargetDisplayName(draft.activeTargetKey) : '仅计总时长' }}
+              </span>
+              <span v-if="draft.activeTargetKey" class="active-sub-clock" data-testid="live-sub-clock">
+                {{ formatClock(liveMetrics.activeTargetSeconds) }}
+              </span>
+            </div>
+
+            <!-- 暂停和结束左右明显分开摆放 -->
+            <div class="timer-action-row">
+              <button
+                type="button"
+                class="btn-pause"
+                data-testid="btn-pause-practice"
+                @click="handlePausePractice"
+              >
+                ⏸ 暂停
+              </button>
+              <button
+                type="button"
+                class="btn-finish"
+                data-testid="btn-finish-practice"
+                @click="handleFinishPractice"
+              >
+                ■ 结束
+              </button>
+            </div>
+          </template>
+
+          <!-- 休息中（已暂停）态 -->
+          <template v-else-if="practiceStage === 'paused'">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span class="status-pill paused" data-testid="paused-badge">
+                ⏸ 已暂停
+              </span>
+              <span style="font-size: 13px; font-weight: 600; color: var(--amber);" data-testid="paused-elapsed">
+                已停 {{ formatClock(liveMetrics.currentPauseSeconds) }}
+              </span>
+            </div>
+
+            <div class="clock-display" data-testid="live-total-clock" style="color: var(--text-secondary);">
+              {{ formatClock(liveMetrics.totalEffectiveSeconds) }}
+            </div>
+
+            <div v-if="draft.activeTargetKey" class="active-sub-banner">
+              <span class="active-sub-name">{{ getTargetDisplayName(draft.activeTargetKey) }}</span>
+              <span class="active-sub-clock" data-testid="live-sub-clock">
+                {{ formatClock(liveMetrics.activeTargetSeconds) }}
+              </span>
+            </div>
+
+            <div class="timer-action-row">
+              <button
+                type="button"
+                class="btn-resume"
+                data-testid="btn-resume-practice"
+                @click="handleResumePractice"
+              >
+                ▶ 继续
+              </button>
+              <button
+                type="button"
+                class="btn-finish"
+                data-testid="btn-finish-practice"
+                @click="handleFinishPractice"
+              >
+                ■ 结束
+              </button>
+            </div>
+
+            <div class="pause-sub-actions">
+              <button
+                type="button"
+                class="pause-discard-btn"
+                data-testid="btn-discard-paused"
+                @click="handleDiscardDraft"
+              >
+                放弃本次
+              </button>
+            </div>
+          </template>
+        </section>
+
+        <!-- 默认四个分类清单（清爽极简，曲目默认只显示上一次练过的 + 本次新选曲目） -->
+        <section aria-label="练习内容清单">
+          <div class="section-bar" style="margin-top: 6px;">
+            <span class="section-bar-title">练习清单</span>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <button
+                type="button"
+                class="header-text-action-btn muted"
+                @click="expandedCategories.basics = !expandedCategories.basics"
+              >
+                ＋ 项目
+              </button>
+              <button
+                type="button"
+                class="header-text-action-btn"
+                data-testid="btn-open-picker-home-top"
+                @click="openPiecePickerModal('home')"
+              >
+                ＋ 选曲
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-for="cat in categories"
+            :key="cat.id"
+            class="category-block"
+            :data-testid="'cat-block-' + cat.id"
+          >
+            <!-- 曲目练习分类：默认仅展示最近一次练过的曲目 + 本次选入曲目，右侧点「＋ 选曲」打开智能防重对话框 -->
+            <template v-if="cat.id === 'repertoire'">
+              <div class="category-main-row">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <span class="cat-icon-badge repertoire" aria-hidden="true">🎵</span>
+                  <span class="item-title-text">{{ cat.name }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="header-text-action-btn"
+                  data-testid="btn-open-picker-home"
+                  @click="openPiecePickerModal('home')"
+                >
+                  ＋ 选曲
+                </button>
+              </div>
+
+              <div v-if="visibleHomePieces.length > 0" class="subitems-container">
+                <div
+                  v-for="piece in visibleHomePieces"
+                  :key="piece.id"
+                  class="subitem-row"
+                  :class="{ 'is-timing': draft && draft.activeTargetKey === buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }) }"
+                >
+                  <label class="check-label-wrap">
+                    <input
+                      type="checkbox"
+                      class="custom-checkbox"
+                      :checked="isTargetCheckedDuringRun(buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }))"
+                      :disabled="practiceStage === 'idle'"
+                      @change="handleQuickCheckInPractice(buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }))"
+                    />
+                    <span class="item-title-text">{{ piece.name }}</span>
+                  </label>
+
+                  <div class="row-right-tools">
+                    <button
+                      type="button"
+                      class="sub-timer-btn"
+                      :class="{ active: draft && draft.activeTargetKey === buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }) }"
+                      :disabled="practiceStage === 'paused'"
+                      :data-testid="'btn-timer-piece-' + piece.id"
+                      @click="handleSwitchOrStartSubTimer(buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }))"
+                    >
+                      <template v-if="draft && draft.activeTargetKey === buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })">
+                        {{ formatClock(liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })] || 0) }}
+                      </template>
+                      <template v-else-if="draft && (liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })] || 0) > 0">
+                        ⏱ {{ formatClock(liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })]) }}
+                      </template>
+                      <template v-else>
+                        计时
+                      </template>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 基本功 / 视奏与音乐基础 / 自由弹奏 -->
+            <template v-else>
+              <div class="category-main-row">
+                <label class="check-label-wrap">
+                  <span class="cat-icon-badge" :class="cat.id" aria-hidden="true">
+                    {{ cat.id === 'basics' ? '🎹' : (cat.id === 'sight_reading' ? '📖' : '✨') }}
+                  </span>
+                  <input
+                    type="checkbox"
+                    class="custom-checkbox"
+                    :checked="isTargetCheckedDuringRun(buildTargetKey({ categoryId: cat.id }))"
+                    :disabled="practiceStage === 'idle'"
+                    @change="handleQuickCheckInPractice(buildTargetKey({ categoryId: cat.id }))"
+                  />
+                  <span class="item-title-text">{{ cat.name }}</span>
+                </label>
+
+                <div class="row-right-tools">
+                  <button
+                    type="button"
+                    class="sub-timer-btn"
+                    :class="{ active: draft && draft.activeTargetKey === buildTargetKey({ categoryId: cat.id }) }"
+                    :disabled="practiceStage === 'paused'"
+                    :data-testid="'btn-timer-cat-' + cat.id"
+                    @click="handleSwitchOrStartSubTimer(buildTargetKey({ categoryId: cat.id }))"
+                  >
+                    <template v-if="draft && draft.activeTargetKey === buildTargetKey({ categoryId: cat.id })">
+                      {{ formatClock(liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: cat.id })] || 0) }}
+                    </template>
+                    <template v-else-if="draft && (liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: cat.id })] || 0) > 0">
+                      ⏱ {{ formatClock(liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: cat.id })]) }}
+                    </template>
+                    <template v-else>
+                      计时
+                    </template>
+                  </button>
+
+                  <button
+                    v-if="cat.id !== 'free_play' || getActiveSubItemsByCategory(cat.id).length > 0"
+                    type="button"
+                    class="expand-btn"
+                    @click="expandedCategories[cat.id] = !expandedCategories[cat.id]"
+                  >
+                    {{ expandedCategories[cat.id] ? '收起' : ('子项' + (getActiveSubItemsByCategory(cat.id).length ? ' ' + getActiveSubItemsByCategory(cat.id).length : '')) }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- 展开后的子项列表与快速添加子项 -->
+              <div
+                v-if="expandedCategories[cat.id] || getActiveSubItemsByCategory(cat.id).length > 0"
+                class="subitems-container"
+              >
+                <div
+                  v-for="sub in getActiveSubItemsByCategory(cat.id)"
+                  :key="sub.id"
+                  class="subitem-row"
+                  :class="{ 'is-timing': draft && draft.activeTargetKey === buildTargetKey({ categoryId: cat.id, itemId: sub.id }) }"
+                >
+                  <label class="check-label-wrap">
+                    <input
+                      type="checkbox"
+                      class="custom-checkbox"
+                      :checked="isTargetCheckedDuringRun(buildTargetKey({ categoryId: cat.id, itemId: sub.id }))"
+                      :disabled="practiceStage === 'idle'"
+                      @change="handleQuickCheckInPractice(buildTargetKey({ categoryId: cat.id, itemId: sub.id }))"
+                    />
+                    <span class="item-title-text">{{ sub.name }}</span>
+                  </label>
+                  <button
+                    type="button"
+                    class="sub-timer-btn"
+                    :class="{ active: draft && draft.activeTargetKey === buildTargetKey({ categoryId: cat.id, itemId: sub.id }) }"
+                    :disabled="practiceStage === 'paused'"
+                    :data-testid="'btn-timer-sub-' + sub.id"
+                    @click="handleSwitchOrStartSubTimer(buildTargetKey({ categoryId: cat.id, itemId: sub.id }))"
+                  >
+                    <template v-if="draft && draft.activeTargetKey === buildTargetKey({ categoryId: cat.id, itemId: sub.id })">
+                      {{ formatClock(liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: cat.id, itemId: sub.id })] || 0) }}
+                    </template>
+                    <template v-else-if="draft && (liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: cat.id, itemId: sub.id })] || 0) > 0">
+                      ⏱ {{ formatClock(liveMetrics.subItemSecondsMap[buildTargetKey({ categoryId: cat.id, itemId: sub.id })]) }}
+                    </template>
+                    <template v-else>
+                      计时
+                    </template>
+                  </button>
+                </div>
+
+                <form
+                  v-if="expandedCategories[cat.id]"
+                  class="inline-add-row"
+                  @submit.prevent="handleQuickAddSubItem(cat.id)"
+                >
+                  <input
+                    v-model="quickSubItemInputs[cat.id]"
+                    type="text"
+                    class="text-input"
+                    placeholder="添加子项..."
+                  />
+                  <button type="submit" class="secondary-btn">+ 添加</button>
+                </form>
+              </div>
+            </template>
+          </div>
+        </section>
+      </template>
+
+      <!-- ==================== 状态 D：收琴（极简清爽版 + 底部常驻「放弃 + 保存练习」） ==================== -->
+      <div v-else class="review-page-spacer" data-testid="review-panel">
+        <!-- 干净收琴页头 -->
+        <div class="review-top-titlebar" style="padding-top: 12px;">
+          <h1 class="review-page-heading">收琴</h1>
+          <span class="review-page-meta">
+            {{ draft.localDate }} · {{ formatTimeHM(draft.startedAt) }}-{{ formatTimeHM(draft.endedAt) }}
+          </span>
+        </div>
+
+        <!-- 错误提示 -->
+        <div v-if="reviewForm.errorMsg" class="error-alert" role="alert" data-testid="review-error-msg">
+          {{ reviewForm.errorMsg }}
+        </div>
+
+        <!-- 总时长卡片（无冗余说明字） -->
+        <section class="clean-summary-card">
+          <label class="clean-summary-label" for="review-total-min">总时长（分钟）</label>
+          <div class="clean-duration-input-box">
+            <input
+              id="review-total-min"
+              v-model="reviewForm.totalMinutesStr"
+              type="number"
+              inputmode="decimal"
+              min="0"
+              step="any"
+              class="clean-total-input"
+              data-testid="review-total-minutes"
+              @input="persistReviewDraftSnapshot"
+            />
+            <span class="unit-text" style="flex-shrink: 0;">分钟</span>
+          </div>
+
+          <div
+            class="clean-summary-foot"
+            :class="{ 'is-over': reviewAllocationSummary.isOverAllocated }"
+            data-testid="review-alloc-bar"
+          >
+            <template v-if="reviewAllocationSummary.isOverAllocated">
+              <span>⚠️ 分项合计超出总时长 {{ Number((reviewAllocationSummary.overSeconds / 60).toFixed(1)) }} 分钟</span>
+            </template>
+            <template v-else>
+              <span style="font-weight: 700; color: var(--text-primary);">
+                {{ formatClock(reviewAllocationSummary.totalSec) }}
+              </span>
+              <span style="color: var(--text-muted);">
+                未细分 {{ formatDurationCN(reviewAllocationSummary.unallocatedSec) }}
+              </span>
+            </template>
+          </div>
+        </section>
+
+        <!-- 练习清单（清爽统一一张卡片，右侧提供「＋ 项目」与「＋ 选曲」） -->
+        <div class="section-bar">
+          <span class="section-bar-title">练习清单</span>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <button
+              type="button"
+              class="header-text-action-btn muted"
+              @click="activeTab = 'mine'"
+            >
+              ＋ 项目
+            </button>
+            <button
+              type="button"
+              class="header-text-action-btn"
+              data-testid="btn-open-picker-review-top"
+              @click="openPiecePickerModal('review')"
+            >
+              ＋ 选曲
+            </button>
+          </div>
+        </div>
+
+        <section class="clean-list-card">
+          <!-- 基本功 & 视奏与音乐基础 -->
+          <template v-for="cat in categories.filter((c) => c.id === 'basics' || c.id === 'sight_reading')" :key="cat.id">
+            <div
+              v-if="reviewForm.entries[buildTargetKey({ categoryId: cat.id })]"
+              class="clean-item-row"
+            >
+              <label class="check-label-wrap">
+                <span class="cat-icon-badge" :class="cat.id" aria-hidden="true">
+                  {{ cat.id === 'basics' ? '🎹' : '📖' }}
+                </span>
+                <span class="item-title-text">{{ cat.name }}</span>
+              </label>
+
+              <div class="minutes-input-group">
+                <template v-if="reviewForm.entries[buildTargetKey({ categoryId: cat.id })].practiced">
+                  <input
+                    v-model="reviewForm.entries[buildTargetKey({ categoryId: cat.id })].minutesStr"
+                    type="number"
+                    inputmode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="分钟"
+                    class="number-input item-min-input"
+                    @input="onEntryMinutesInput(reviewForm.entries, buildTargetKey({ categoryId: cat.id }), true)"
+                  />
+                </template>
+                <input
+                  v-model="reviewForm.entries[buildTargetKey({ categoryId: cat.id })].practiced"
+                  type="checkbox"
+                  class="custom-checkbox"
+                  :data-testid="'review-check-cat-' + cat.id"
+                  @change="onEntryCheckChange(reviewForm.entries, buildTargetKey({ categoryId: cat.id }), true)"
+                />
+              </div>
+            </div>
+
+            <!-- 该分类自定义子项 -->
+            <div
+              v-for="sub in items.filter((i) => i.itemType === 'subitem' && i.categoryId === cat.id && reviewForm.entries[buildTargetKey({ categoryId: cat.id, itemId: i.id })])"
+              :key="sub.id"
+              class="clean-item-row is-sub-row"
+            >
+              <label class="check-label-wrap">
+                <span style="color: var(--brand); font-weight: 700;">·</span>
+                <span class="item-title-text" style="font-weight: 500;">{{ sub.name }}</span>
+              </label>
+              <div class="minutes-input-group">
+                <template v-if="reviewForm.entries[buildTargetKey({ categoryId: cat.id, itemId: sub.id })].practiced">
+                  <input
+                    v-model="reviewForm.entries[buildTargetKey({ categoryId: cat.id, itemId: sub.id })].minutesStr"
+                    type="number"
+                    inputmode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="分钟"
+                    class="number-input item-min-input"
+                    @input="onEntryMinutesInput(reviewForm.entries, buildTargetKey({ categoryId: cat.id, itemId: sub.id }), true)"
+                  />
+                </template>
+                <input
+                  v-model="reviewForm.entries[buildTargetKey({ categoryId: cat.id, itemId: sub.id })].practiced"
+                  type="checkbox"
+                  class="custom-checkbox"
+                  :data-testid="'review-check-sub-' + sub.id"
+                  @change="onEntryCheckChange(reviewForm.entries, buildTargetKey({ categoryId: cat.id, itemId: sub.id }), true)"
+                />
+              </div>
+            </div>
+          </template>
+
+          <!-- 曲目练习分组头（右侧可点「＋ 选曲」打开智能匹配弹窗） -->
+          <div class="clean-item-row" :style="{ borderBottom: visibleReviewPieces.length === 0 ? '1px solid #f2efe9' : 'none', paddingBottom: visibleReviewPieces.length === 0 ? '7px' : '2px' }">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span class="cat-icon-badge repertoire" aria-hidden="true">🎵</span>
+              <span class="item-title-text">曲目练习</span>
+            </div>
+            <button
+              type="button"
+              class="header-text-action-btn"
+              data-testid="btn-open-picker-review"
+              @click="openPiecePickerModal('review')"
+            >
+              ＋ 选曲
+            </button>
+          </div>
+
+          <!-- 默认仅展示上次练过的曲目 + 本场已选曲目（未勾选时只显示清爽曲名+勾选框；勾选后才展开「全部计入」与分钟框） -->
+          <div
+            v-for="(piece, pIdx) in visibleReviewPieces"
+            :key="piece.id"
+            class="clean-item-row is-sub-row"
+            :style="{ borderBottom: pIdx === visibleReviewPieces.length - 1 ? '1px solid #f2efe9' : '1px solid #f6f4ef' }"
+          >
+            <label class="check-label-wrap">
+              <span style="color: var(--brand); font-weight: 700;">•</span>
+              <span class="item-title-text" style="font-weight: 500;">{{ piece.name }}</span>
+            </label>
+
+            <div class="minutes-input-group">
+              <template v-if="reviewForm.entries[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })].practiced">
+                <button
+                  type="button"
+                  class="fill-all-chip"
+                  :data-testid="'review-fillall-piece-' + piece.id"
+                  @click="fillAllTotalIntoTarget(reviewForm.entries, reviewForm.totalMinutesStr, buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }), true)"
+                >
+                  全部计入
+                </button>
+                <input
+                  v-model="reviewForm.entries[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })].minutesStr"
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="分钟"
+                  class="number-input item-min-input"
+                  :data-testid="'review-min-piece-' + piece.id"
+                  @input="onEntryMinutesInput(reviewForm.entries, buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }), true)"
+                />
+              </template>
+              <input
+                v-model="reviewForm.entries[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })].practiced"
+                type="checkbox"
+                class="custom-checkbox"
+                :data-testid="'review-check-piece-' + piece.id"
+                @change="onEntryCheckChange(reviewForm.entries, buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }), true)"
+              />
+            </div>
+          </div>
+
+          <!-- 自由弹奏 -->
+          <div
+            v-if="reviewForm.entries[buildTargetKey({ categoryId: 'free_play' })]"
+            class="clean-item-row"
+          >
+            <label class="check-label-wrap">
+              <span class="cat-icon-badge free_play" aria-hidden="true">✨</span>
+              <span class="item-title-text">自由弹奏</span>
+            </label>
+            <div class="minutes-input-group">
+              <template v-if="reviewForm.entries[buildTargetKey({ categoryId: 'free_play' })].practiced">
+                <input
+                  v-model="reviewForm.entries[buildTargetKey({ categoryId: 'free_play' })].minutesStr"
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="分钟"
+                  class="number-input item-min-input"
+                  @input="onEntryMinutesInput(reviewForm.entries, buildTargetKey({ categoryId: 'free_play' }), true)"
+                />
+              </template>
+              <input
+                v-model="reviewForm.entries[buildTargetKey({ categoryId: 'free_play' })].practiced"
+                type="checkbox"
+                class="custom-checkbox"
+                data-testid="review-check-cat-free_play"
+                @change="onEntryCheckChange(reviewForm.entries, buildTargetKey({ categoryId: 'free_play' }), true)"
+              />
+            </div>
+          </div>
+        </section>
+
+        <!-- 简洁笔记区 -->
+        <div class="section-bar">
+          <span class="section-bar-title">小结与下次任务</span>
+          <span style="font-size: 12px; color: var(--text-muted);">选填</span>
+        </div>
+
+        <section class="card" style="padding: 14px;">
+          <div class="form-field" style="margin-bottom: 12px;">
+            <label class="field-label" for="review-note">今天练了什么</label>
+            <textarea
+              id="review-note"
+              v-model="reviewForm.note"
+              class="textarea-input"
+              style="min-height: 58px;"
+              placeholder="如：《人生的旋转木马》左手跳跃慢速能接上"
+              data-testid="review-note-input"
+              @input="persistReviewDraftSnapshot"
+            ></textarea>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 0;">
+            <label class="field-label" for="review-next-task">下次先练什么</label>
+            <input
+              id="review-next-task"
+              v-model="reviewForm.nextTask"
+              type="text"
+              class="text-input"
+              style="width: 100%;"
+              placeholder="如：从第一行末尾接到第二行"
+              data-testid="review-next-task-input"
+              @input="persistReviewDraftSnapshot"
+            />
+          </div>
+        </section>
+
+        <!-- 底部常驻双按钮栏：左侧红色「放弃」+ 右侧主色「✓ 保存练习」，首屏始终固定可见 -->
+        <div class="review-bottom-dock" data-testid="review-bottom-dock">
+          <div class="review-bottom-dock-inner">
+            <button
+              type="button"
+              class="dock-discard-btn"
+              data-testid="btn-discard-review"
+              @click="handleDiscardDraft"
+            >
+              放弃
+            </button>
+            <button
+              type="button"
+              class="dock-save-btn"
+              :disabled="isSavingSession"
+              data-testid="btn-save-review"
+              @click="handleSaveReviewSession"
+            >
+              ✓ 保存练习
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================== 页面 2：记录（日历 + 统计 + 曲目次数与时长） ==================== -->
+    <main v-else-if="activeTab === 'records'" class="page-content">
+      <!-- 累计三项核心指标 -->
+      <section class="stats-grid" aria-label="累计练琴统计">
+        <div class="stat-box">
+          <div class="stat-value" data-testid="stat-total-days">{{ stats.totalDays }}</div>
+          <div class="stat-label">累计练琴天数</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" data-testid="stat-total-sessions">{{ stats.totalSessions }}</div>
+          <div class="stat-label">累计场次</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-value" data-testid="stat-total-duration">{{ formatDurationCN(stats.totalEffectiveSeconds) }}</div>
+          <div class="stat-label">总有效时长</div>
+        </div>
+      </section>
+
+      <!-- 月历视图 -->
+      <section class="card">
+        <div class="calendar-nav">
+          <button type="button" class="small-btn" @click="shiftCalendarMonth(-1)">‹ 上月</button>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="calendar-month-label">{{ currentCalendarMonth }}</span>
+            <button type="button" class="small-btn" style="padding: 4px 8px; min-height: 28px;" @click="jumpToTodayCalendar">今</button>
+          </div>
+          <button type="button" class="small-btn" @click="shiftCalendarMonth(1)">下月 ›</button>
+        </div>
+
+        <div class="calendar-weekdays">
+          <div v-for="w in ['一', '二', '三', '四', '五', '六', '日']" :key="w" class="weekday-cell">{{ w }}</div>
+        </div>
+
+        <div class="calendar-grid">
+          <template v-for="cell in calendarCells" :key="cell.key">
+            <div v-if="cell.empty"></div>
+            <button
+              v-else
+              type="button"
+              class="day-cell"
+              :class="{
+                'is-today': cell.isToday,
+                'has-practice': cell.hasPractice,
+                'is-selected': cell.isSelected
+              }"
+              :data-testid="'cal-day-' + cell.dateStr"
+              @click="selectedCalendarDate = cell.dateStr"
+            >
+              <span class="day-num">{{ cell.dayNum }}</span>
+              <span v-if="cell.hasPractice" class="day-dot">
+                {{ Math.round(cell.effectiveSeconds / 60) }}分
+              </span>
+            </button>
+          </template>
+        </div>
+      </section>
+
+      <!-- 选中日期的练习场次列表（可查看、补录、点击修改） -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">{{ selectedCalendarDate }} 的练习</h2>
+            <p class="card-subtitle">
+              共 {{ selectedDaySessions.length }} 场
+            </p>
+          </div>
+          <button
+            type="button"
+            class="secondary-btn"
+            @click="openManualEntryModal(selectedCalendarDate)"
+          >
+            + 补录这天
+          </button>
+        </div>
+
+        <div
+          v-if="selectedDaySessions.length === 0"
+          style="font-size: 14px; color: var(--text-muted); padding: 10px 0;"
+        >
+          这天还没有练琴记录，忘记计时可点「+ 补录这天」。
+        </div>
+
+        <div
+          v-for="sess in selectedDaySessions"
+          :key="sess.id"
+          class="session-item-card"
+          :data-testid="'session-card-' + sess.id"
+        >
+          <div class="session-top-line">
+            <div>
+              <span style="font-size: 17px; font-weight: 800; color: var(--brand);">
+                {{ formatDurationCN(sess.effectiveSeconds) }}
+              </span>
+              <span class="source-tag" style="margin-left: 6px;">
+                {{ sess.source === 'manual' ? '补录' : (sess.isCorrected ? '计时(已更正)' : '计时') }}
+              </span>
+              <span v-if="sess.startedAt" style="font-size: 12px; color: var(--text-muted); margin-left: 6px;">
+                {{ formatTimeHM(sess.startedAt) }}{{ sess.endedAt ? '-' + formatTimeHM(sess.endedAt) : '' }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="edit-session-btn"
+              :data-testid="'btn-edit-session-' + sess.id"
+              @click="openEditSessionModal(sess)"
+            >
+              ✎ 修改
+            </button>
+          </div>
+
+          <div v-if="getSessionDetailsDisplay(sess.id).length > 0" class="detail-tags">
+            <span
+              v-for="d in getSessionDetailsDisplay(sess.id)"
+              :key="d.id"
+              class="detail-chip"
+            >
+              {{ d.label }} · {{ d.durText }}
+            </span>
+          </div>
+          <div v-else style="font-size: 13px; color: var(--text-muted); margin-bottom: 4px;">
+            仅记录总时长（未细分项目）
+          </div>
+
+          <div v-if="sess.note" class="session-note-line">
+            <strong>练了什么：</strong>{{ sess.note }}
+          </div>
+          <div v-if="sess.nextTask" class="session-note-line" style="color: var(--brand);">
+            <strong>下次先练：</strong>{{ sess.nextTask }}
+          </div>
+        </div>
+      </section>
+
+      <!-- 每曲累计次数与已记时长 -->
+      <section class="card" data-testid="piece-stats-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">各曲目练习次数与时长</h2>
+            <p class="card-subtitle">同一场重复练同曲记 1 次；手填标为约计，未填不平分</p>
+          </div>
+        </div>
+
+        <div v-if="stats.pieceStats.length === 0" style="font-size: 14px; color: var(--text-muted);">
+          添加曲目并记录后，这里会汇总每首曲子的练习次数与已记时长。
+        </div>
+
+        <div
+          v-for="ps in stats.pieceStats"
+          :key="ps.pieceId"
+          class="piece-stat-row"
+          :data-testid="'piece-stat-' + ps.pieceId"
+        >
+          <div>
+            <div style="font-weight: 700; font-size: 15px;">
+              🎵 {{ ps.name }}
+              <span v-if="ps.status === 'archived'" class="source-tag" style="margin-left: 4px;">已归档</span>
+            </div>
+            <div v-if="ps.lastPracticedDate" style="font-size: 12px; color: var(--text-muted);">
+              最近练习：{{ ps.lastPracticedDate }}
+            </div>
+          </div>
+          <div style="font-size: 14px; font-weight: 600; color: var(--brand); text-align: right;">
+            {{ formatPieceStatSummary(ps) }}
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== 页面 3：我的（曲目/项目管理 + CSV导出 + 备份恢复） ==================== -->
+    <main v-else-if="activeTab === 'mine'" class="page-content">
+      <!-- 常驻曲目清单管理 -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">常驻曲目清单</h2>
+            <p class="card-subtitle">常练曲目每次都在；换曲可归档，改名或归档均保留历史统计</p>
+          </div>
+        </div>
+
+        <form class="inline-add-row" style="margin-bottom: 12px;" @submit.prevent="handleMineAddPiece">
+          <input
+            v-model="mineNewPieceName"
+            type="text"
+            class="text-input"
+            placeholder="新增常练曲目名称..."
+            data-testid="mine-input-new-piece"
+          />
+          <button type="submit" class="secondary-btn" data-testid="mine-btn-add-piece">+ 添加曲目</button>
+        </form>
+
+        <!-- 我的页输入新曲名时的实时相似曲目提醒 -->
+        <div v-if="mineSimilarMatches.length > 0" class="similar-hint-box">
+          <div style="font-weight: 700; color: var(--brand); margin-bottom: 4px;">
+            发现已有相似曲目（避免重复建立）：
+          </div>
+          <div
+            v-for="m in mineSimilarMatches"
+            :key="m.piece.id"
+            style="display: flex; justify-content: space-between; align-items: center; padding: 3px 0;"
+          >
+            <span>🎵 {{ m.piece.name }} <span style="color: var(--text-muted);">（{{ m.reason }}）</span></span>
+            <button
+              v-if="m.piece.status === 'archived'"
+              type="button"
+              class="small-btn"
+              style="min-height: 26px; padding: 2px 8px; color: var(--brand);"
+              @click="toggleArchiveItem(m.piece); mineNewPieceName = ''"
+            >
+              直接恢复
+            </button>
+          </div>
+        </div>
+
+        <div v-if="activePieces.length === 0" style="font-size: 14px; color: var(--text-muted); padding: 6px 0;">
+          暂无在练曲目。
+        </div>
+
+        <div v-for="piece in activePieces" :key="piece.id" class="manage-row">
+          <template v-if="renamingItem.id === piece.id">
+            <input v-model="renamingItem.name" type="text" class="text-input" style="flex: 1; padding: 6px 10px;" />
+            <button type="button" class="small-btn" style="color: var(--brand);" @click="confirmRenameItem(piece)">保存</button>
+            <button type="button" class="small-btn" @click="cancelRenameItem">取消</button>
+          </template>
+          <template v-else>
+            <span style="font-weight: 600;">🎵 {{ piece.name }}</span>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="small-btn" @click="startRenameItem(piece)">改名</button>
+              <button type="button" class="small-btn" @click="toggleArchiveItem(piece)">归档</button>
+            </div>
+          </template>
+        </div>
+
+        <!-- 已归档曲目折叠区 -->
+        <div v-if="archivedPieces.length > 0" style="margin-top: 10px;">
+          <button
+            type="button"
+            class="expand-btn"
+            @click="showArchivedPieces = !showArchivedPieces"
+          >
+            {{ showArchivedPieces ? '收起已归档曲目' : `查看已归档曲目 (${archivedPieces.length})` }}
+          </button>
+
+          <div v-if="showArchivedPieces" style="margin-top: 8px;">
+            <div v-for="piece in archivedPieces" :key="piece.id" class="manage-row">
+              <template v-if="renamingItem.id === piece.id">
+                <input v-model="renamingItem.name" type="text" class="text-input" style="flex: 1; padding: 6px 10px;" />
+                <button type="button" class="small-btn" @click="confirmRenameItem(piece)">保存</button>
+                <button type="button" class="small-btn" @click="cancelRenameItem">取消</button>
+              </template>
+              <template v-else>
+                <span style="color: var(--text-secondary);">🎵 {{ piece.name }}（已归档）</span>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" class="small-btn" @click="startRenameItem(piece)">改名</button>
+                  <button type="button" class="small-btn" style="color: var(--brand);" @click="toggleArchiveItem(piece)">恢复在练</button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 自定义练习项目管理 -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">自定义练习项目</h2>
+            <p class="card-subtitle">为基本功、视奏等分类添加常驻子项（如音阶、琶音、视奏）</p>
+          </div>
+        </div>
+
+        <form style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px;" @submit.prevent="handleMineAddSubItem">
+          <div class="subitem-add-grid">
+            <select v-model="mineSubCategory" class="select-input subitem-cat-select">
+              <option v-for="cat in categories.filter((c) => c.id !== 'repertoire')" :key="cat.id" :value="cat.id">
+                {{ cat.name }}
+              </option>
+            </select>
+            <input
+              v-model="mineNewSubName"
+              type="text"
+              class="text-input"
+              style="flex: 1; min-width: 0;"
+              placeholder="子项名，如：音阶琶音"
+              data-testid="mine-input-new-subitem"
+            />
+          </div>
+          <button type="submit" class="secondary-btn" data-testid="mine-btn-add-subitem">+ 添加自定义项目</button>
+        </form>
+
+        <div
+          v-for="sub in items.filter((i) => i.itemType === 'subitem' && (showArchivedSubItems || i.status === 'active'))"
+          :key="sub.id"
+          class="manage-row"
+        >
+          <template v-if="renamingItem.id === sub.id">
+            <input v-model="renamingItem.name" type="text" class="text-input" style="flex: 1; padding: 6px 10px;" />
+            <button type="button" class="small-btn" @click="confirmRenameItem(sub)">保存</button>
+            <button type="button" class="small-btn" @click="cancelRenameItem">取消</button>
+          </template>
+          <template v-else>
+            <div>
+              <span style="font-weight: 600;">{{ sub.name }}</span>
+              <span class="source-tag" style="margin-left: 6px;">
+                {{ (categories.find((c) => c.id === sub.categoryId) || {}).name }}
+              </span>
+              <span v-if="sub.status === 'archived'" class="source-tag" style="margin-left: 4px;">已归档</span>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="small-btn" @click="startRenameItem(sub)">改名</button>
+              <button type="button" class="small-btn" @click="toggleArchiveItem(sub)">
+                {{ sub.status === 'active' ? '归档' : '恢复' }}
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <div v-if="items.some((i) => i.itemType === 'subitem' && i.status === 'archived')" style="margin-top: 8px;">
+          <button type="button" class="expand-btn" @click="showArchivedSubItems = !showArchivedSubItems">
+            {{ showArchivedSubItems ? '隐藏已归档子项' : '显示已归档子项' }}
+          </button>
+        </div>
+      </section>
+
+      <!-- 数据导出、完整备份与恢复 -->
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">数据导出、备份与恢复</h2>
+            <p class="card-subtitle">分析用 CSV 与恢复用完整 JSON 分开处理</p>
+          </div>
+        </div>
+
+        <div class="boundary-notice">
+          <strong>本地保存提醒：</strong>首版数据保存在当前手机浏览器的本地存储中，不跨设备自动同步。请在<strong>清除浏览器站点数据或换机前先导出完整备份</strong>。建议试用期间固定使用同一网址或主屏幕图标打开，并完成一次导出与恢复演练。
+        </div>
+
+        <div v-if="backupErrorMsg" class="error-alert" role="alert" data-testid="backup-error-alert">
+          {{ backupErrorMsg }}
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <button
+            type="button"
+            class="action-card-btn"
+            data-testid="btn-export-csv"
+            @click="handleExportCsv"
+          >
+            <div class="action-card-text">
+              <div class="action-card-title">📊 导出分析 CSV（场次表 + 明细表）</div>
+              <div class="action-card-desc">
+                总时长仅在场次表中，按场次编号关联，方便统计每曲次数与时长
+              </div>
+            </div>
+            <span class="action-card-pill">导出</span>
+          </button>
+
+          <button
+            type="button"
+            class="action-card-btn"
+            data-testid="btn-export-backup"
+            @click="handleExportFullBackup"
+          >
+            <div class="action-card-text">
+              <div class="action-card-title">📦 导出完整备份（JSON v1）</div>
+              <div class="action-card-desc">
+                包含全部场次、明细、曲目、分类与设置，用于换机或恢复
+              </div>
+            </div>
+            <span class="action-card-pill">备份</span>
+          </button>
+
+          <label class="action-card-btn">
+            <div class="action-card-text">
+              <div class="action-card-title">📥 从完整备份 JSON 恢复</div>
+              <div class="action-card-desc">
+                导入前自动校验版本与编号关联；校验失败或取消均保留原数据
+              </div>
+            </div>
+            <span class="action-card-pill">选择文件</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              style="display: none;"
+              data-testid="input-import-backup"
+              @change="handleSelectBackupFile"
+            />
+          </label>
+        </div>
+
+        <div style="font-size: 12px; color: var(--text-muted); margin-top: 12px; line-height: 1.6;">
+          <div v-if="settings.lastBackupExportAt">最近导出完整备份：{{ settings.lastBackupExportAt }}</div>
+          <div v-if="settings.lastBackupRestoreAt">最近成功恢复备份：{{ settings.lastBackupRestoreAt }}</div>
+          <div v-if="settings.lastCsvExportAt">最近导出分析 CSV：{{ settings.lastCsvExportAt }}</div>
+        </div>
+
+        <div style="margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border); text-align: right;">
+          <button type="button" class="danger-text-btn" @click="handleClearAllLocalData">
+            清空本机数据（重置为空环境）
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== 抽屉弹窗 1：补录或修改练习记录 ==================== -->
+    <div v-if="editorModal.visible" class="modal-backdrop" @click.self="closeEditorModal">
+      <div class="modal-sheet" role="dialog" aria-modal="true" data-testid="editor-modal">
+        <div class="modal-header">
+          <div style="font-size: 17px; font-weight: 700;">
+            {{ editorModal.mode === 'create' ? '补录练习记录' : '修改练习记录' }}
+          </div>
+          <button type="button" class="small-btn" @click="closeEditorModal">关闭</button>
+        </div>
+
+        <div class="modal-body">
+          <div v-if="editorModal.errorMsg" class="error-alert" role="alert" data-testid="editor-error-msg">
+            {{ editorModal.errorMsg }}
+          </div>
+
+          <!-- 日期与快捷日期选择 -->
+          <div class="form-field">
+            <label class="field-label">练习日期</label>
+            <div class="quick-date-row">
+              <input
+                v-model="editorModal.localDate"
+                type="date"
+                class="date-input"
+                data-testid="editor-date-input"
+              />
+              <button type="button" class="small-btn" @click="setEditorQuickDate(0)">今天</button>
+              <button type="button" class="small-btn" data-testid="editor-btn-yesterday" @click="setEditorQuickDate(-1)">昨天</button>
+              <button type="button" class="small-btn" @click="setEditorQuickDate(-2)">前天</button>
+            </div>
+            <div class="field-example">补录旧日期不会覆盖较新练习留下的「下次先练」。</div>
+          </div>
+
+          <!-- 总有效时长 -->
+          <div class="form-field">
+            <label class="field-label">本场有效总时长（必填）</label>
+            <div class="minutes-input-group">
+              <input
+                v-model="editorModal.totalMinutesStr"
+                type="number"
+                inputmode="decimal"
+                min="0"
+                step="any"
+                placeholder="例如 45"
+                class="number-input total-min-input"
+                data-testid="editor-total-minutes"
+              />
+              <span class="unit-text">分钟</span>
+            </div>
+
+            <div
+              class="alloc-bar"
+              :class="{ 'over-limit': editorAllocationSummary.isOverAllocated }"
+            >
+              <template v-if="editorAllocationSummary.isOverAllocated">
+                ⚠️ 分项合计（{{ Number((editorAllocationSummary.allocatedSec / 60).toFixed(1)) }} 分钟）超过总时长，请修改后再保存。
+              </template>
+              <template v-else>
+                已勾选 {{ editorAllocationSummary.checkedKeys.length }} 项 · 已填 {{ Number((editorAllocationSummary.allocatedSec / 60).toFixed(1)) }} 分钟，余下 {{ Number((editorAllocationSummary.unallocatedSec / 60).toFixed(1)) }} 分钟未细分（不平分）
+              </template>
+            </div>
+          </div>
+
+          <!-- 勾选项目与填估算分钟 -->
+          <div class="card" style="padding: 12px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+              <div style="font-size: 14px; font-weight: 700;">练过的内容与可选时长</div>
+              <button
+                type="button"
+                class="header-text-action-btn"
+                data-testid="btn-open-picker-editor"
+                @click="openPiecePickerModal('editor')"
+              >
+                ＋ 选曲
+              </button>
+            </div>
+
+            <!-- 曲目（默认只展示上次练过的 + 本场已选曲目） -->
+            <div
+              v-for="piece in visibleEditorPieces"
+              :key="piece.id"
+              class="review-entry-row"
+            >
+              <label class="check-label-wrap">
+                <input
+                  v-model="editorModal.entries[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })].practiced"
+                  type="checkbox"
+                  class="custom-checkbox"
+                  :data-testid="'editor-check-piece-' + piece.id"
+                  @change="onEntryCheckChange(editorModal.entries, buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }), false)"
+                />
+                <span class="item-title-text">🎵 {{ piece.name }}</span>
+              </label>
+              <div class="minutes-input-group">
+                <button
+                  type="button"
+                  class="fill-all-chip"
+                  :data-testid="'editor-fillall-piece-' + piece.id"
+                  @click="fillAllTotalIntoTarget(editorModal.entries, editorModal.totalMinutesStr, buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }), false)"
+                >
+                  全部计入
+                </button>
+                <input
+                  v-model="editorModal.entries[buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id })].minutesStr"
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step="any"
+                  placeholder="留空"
+                  class="number-input item-min-input"
+                  :data-testid="'editor-min-piece-' + piece.id"
+                  @input="onEntryMinutesInput(editorModal.entries, buildTargetKey({ categoryId: 'repertoire', pieceId: piece.id }), false)"
+                />
+                <span class="unit-text">分</span>
+              </div>
+            </div>
+
+            <!-- 分类与子项 -->
+            <template v-for="cat in categories.filter((c) => c.id !== 'repertoire')" :key="cat.id">
+              <div
+                v-if="editorModal.entries[buildTargetKey({ categoryId: cat.id })]"
+                class="review-entry-row"
+              >
+                <label class="check-label-wrap">
+                  <input
+                    v-model="editorModal.entries[buildTargetKey({ categoryId: cat.id })].practiced"
+                    type="checkbox"
+                    class="custom-checkbox"
+                    :data-testid="'editor-check-cat-' + cat.id"
+                    @change="onEntryCheckChange(editorModal.entries, buildTargetKey({ categoryId: cat.id }), false)"
+                  />
+                  <span class="item-title-text">{{ cat.name }}</span>
+                </label>
+                <div class="minutes-input-group">
+                  <input
+                    v-model="editorModal.entries[buildTargetKey({ categoryId: cat.id })].minutesStr"
+                    type="number"
+                    inputmode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="留空"
+                    class="number-input item-min-input"
+                    @input="onEntryMinutesInput(editorModal.entries, buildTargetKey({ categoryId: cat.id }), false)"
+                  />
+                  <span class="unit-text">分</span>
+                </div>
+              </div>
+
+              <div
+                v-for="sub in items.filter((i) => i.itemType === 'subitem' && i.categoryId === cat.id && editorModal.entries[buildTargetKey({ categoryId: cat.id, itemId: i.id })])"
+                :key="sub.id"
+                class="review-entry-row"
+                style="padding-left: 16px;"
+              >
+                <label class="check-label-wrap">
+                  <input
+                    v-model="editorModal.entries[buildTargetKey({ categoryId: cat.id, itemId: sub.id })].practiced"
+                    type="checkbox"
+                    class="custom-checkbox"
+                    @change="onEntryCheckChange(editorModal.entries, buildTargetKey({ categoryId: cat.id, itemId: sub.id }), false)"
+                  />
+                  <span class="item-title-text">↳ {{ sub.name }}</span>
+                </label>
+                <div class="minutes-input-group">
+                  <input
+                    v-model="editorModal.entries[buildTargetKey({ categoryId: cat.id, itemId: sub.id })].minutesStr"
+                    type="number"
+                    inputmode="decimal"
+                    min="0"
+                    step="any"
+                    placeholder="留空"
+                    class="number-input item-min-input"
+                    @input="onEntryMinutesInput(editorModal.entries, buildTargetKey({ categoryId: cat.id, itemId: sub.id }), false)"
+                  />
+                  <span class="unit-text">分</span>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <div class="form-field">
+            <label class="field-label">今天练了什么？（选填）</label>
+            <textarea
+              v-model="editorModal.note"
+              class="textarea-input"
+              placeholder="例如：《人生的旋转木马》左手跳跃慢速能接上。"
+              data-testid="editor-note-input"
+            ></textarea>
+          </div>
+
+          <div class="form-field">
+            <label class="field-label">下次先练什么？（选填）</label>
+            <input
+              v-model="editorModal.nextTask"
+              type="text"
+              class="text-input"
+              style="width: 100%;"
+              placeholder="例如：从第一行末尾接到第二行。"
+              data-testid="editor-next-task-input"
+            />
+          </div>
+
+          <button
+            type="button"
+            class="primary-btn"
+            :disabled="isSavingSession"
+            data-testid="btn-save-editor"
+            @click="handleSaveEditorModal"
+          >
+            ✓ 保存记录
+          </button>
+
+          <div v-if="editorModal.mode === 'edit'" style="text-align: center; margin-top: 12px;">
+            <button type="button" class="danger-text-btn" @click="handleDeleteSessionInEditor">
+              删除这场练习记录
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 抽屉弹窗 2：备份恢复范围与覆盖确认 ==================== -->
+    <div v-if="restoreModal.visible" class="modal-backdrop" @click.self="cancelRestoreBackup">
+      <div class="modal-sheet" role="dialog" aria-modal="true" data-testid="restore-confirm-modal">
+        <div class="modal-header">
+          <div style="font-size: 17px; font-weight: 700;">确认恢复完整备份</div>
+          <button type="button" class="small-btn" @click="cancelRestoreBackup">取消</button>
+        </div>
+        <div class="modal-body">
+          <div class="card" style="margin-bottom: 12px;">
+            <div style="font-weight: 700; margin-bottom: 8px; color: var(--brand);">✓ 备份文件校验通过</div>
+            <div style="font-size: 14px; line-height: 1.75;">
+              <div><strong>文件名：</strong>{{ restoreModal.fileName }}</div>
+              <div><strong>备份导出时间：</strong>{{ restoreModal.summary.exportedAt }}</div>
+              <div><strong>包含练习场次：</strong>{{ restoreModal.summary.sessionCount }} 场（明细 {{ restoreModal.summary.detailCount }} 条）</div>
+              <div><strong>日期范围：</strong>{{ restoreModal.summary.dateRange }}</div>
+              <div><strong>包含曲目与项目：</strong>曲目 {{ restoreModal.summary.pieceCount }} 首，自定义子项 {{ restoreModal.summary.subItemCount }} 个</div>
+            </div>
+          </div>
+
+          <div class="boundary-notice" style="color: #8f2d2d; background: var(--bg-danger-soft); border-color: #efb7b7;">
+            <strong>覆盖提示：</strong>确认恢复后，将用该备份文件替换当前设备上的现有记录（本机当前已有 {{ sessions.length }} 场记录、{{ activePieces.length + archivedPieces.length }} 首曲目）。点「取消」将原样保留现有数据。
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1.2fr; gap: 12px; margin-top: 14px;">
+            <button type="button" class="secondary-btn" @click="cancelRestoreBackup">取消并保留原数据</button>
+            <button
+              type="button"
+              class="primary-btn"
+              style="min-height: 46px; font-size: 16px;"
+              data-testid="btn-confirm-restore"
+              @click="confirmRestoreBackup"
+            >
+              确认覆盖恢复
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 抽屉弹窗 3：「选择曲目」智能搜索与相似防重对话框 ==================== -->
+    <div v-if="piecePickerModal.visible" class="modal-backdrop" style="z-index: 75;" @click.self="closePiecePickerModal">
+      <div class="picker-sheet" role="dialog" aria-modal="true" data-testid="piece-picker-modal">
+        <!-- 顶部标题与关闭 -->
+        <div class="picker-top-bar">
+          <h2 class="picker-title">选择曲目</h2>
+          <button
+            type="button"
+            class="picker-close-icon"
+            aria-label="关闭"
+            data-testid="btn-close-picker"
+            @click="closePiecePickerModal"
+          >
+            ✕
+          </button>
+        </div>
+
+        <!-- 胶囊搜索输入框 -->
+        <div class="picker-search-wrap">
+          <div class="picker-search-box">
+            <span style="color: var(--text-muted); font-size: 16px;" aria-hidden="true">🔍</span>
+            <input
+              v-model="piecePickerModal.query"
+              type="text"
+              class="picker-search-input"
+              placeholder="输入曲名或编号，如：599 25 / 旋转木马"
+              data-testid="picker-search-input"
+            />
+            <button
+              v-if="piecePickerModal.query"
+              type="button"
+              class="picker-clear-btn"
+              aria-label="清空输入"
+              @click="clearPiecePickerQuery"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        <!-- 工具行：左侧「＋ 新建此曲」（当输入非空且无完全同名曲目时出现），右侧「多选」切换 -->
+        <div class="picker-toolbar-row">
+          <div>
+            <button
+              v-if="piecePickerSearchState.query && !piecePickerSearchState.hasExactSameName"
+              type="button"
+              class="picker-create-link"
+              data-testid="btn-picker-create-new"
+              @click="handleCreatePieceFromPicker"
+            >
+              ＋ 新建此曲
+            </button>
+            <span v-else-if="!piecePickerSearchState.query" style="font-size: 13px; color: var(--text-muted);">
+              {{ allPieces.length > 0 ? `共 ${allPieces.length} 首历史曲目` : '输入新曲名即可添加' }}
+            </span>
+            <span v-else style="font-size: 13px; color: var(--brand); font-weight: 600;">
+              已找到同名曲目，可直接选用
+            </span>
+          </div>
+
+          <button
+            v-if="allPieces.length > 1"
+            type="button"
+            class="picker-multi-btn"
+            data-testid="btn-picker-toggle-multi"
+            @click="togglePiecePickerMultiMode"
+          >
+            {{ piecePickerModal.multiMode ? '取消多选' : '多选' }}
+          </button>
+        </div>
+
+        <!-- 匹配与历史曲目列表 -->
+        <div class="picker-list-body">
+          <div
+            v-if="piecePickerSearchState.matches.length === 0 && !piecePickerSearchState.query"
+            style="font-size: 14px; color: var(--text-muted); padding: 18px 0; text-align: center;"
+          >
+            还没有保存过曲目，在上方输入框输入曲名后点「＋ 新建此曲」即可。
+          </div>
+          <div
+            v-else-if="piecePickerSearchState.matches.length === 0 && piecePickerSearchState.query"
+            style="font-size: 14px; color: var(--text-muted); padding: 14px 0;"
+          >
+            未找到相似历史曲目，可点上方「<strong>＋ 新建此曲</strong>」创建「{{ piecePickerSearchState.query }}」。
+          </div>
+
+          <div
+            v-for="item in piecePickerSearchState.matches"
+            :key="item.piece.id"
+            class="picker-piece-row"
+            :data-testid="'picker-row-' + item.piece.id"
+            @click="handlePickSinglePiece(item.piece)"
+          >
+            <div class="picker-piece-left">
+              <span class="picker-note-icon" aria-hidden="true">♫</span>
+              <div style="min-width: 0;">
+                <div class="picker-piece-name">{{ item.piece.name }}</div>
+                <div v-if="item.reason" class="picker-piece-reason" :data-testid="'picker-reason-' + item.piece.id">
+                  {{ item.reason }}
+                </div>
+              </div>
+            </div>
+
+            <template v-if="piecePickerModal.multiMode">
+              <input
+                type="checkbox"
+                class="custom-checkbox"
+                :checked="piecePickerModal.selectedIds.includes(item.piece.id)"
+                @click.stop="togglePieceInMultiSelect(item.piece.id)"
+              />
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="picker-use-action"
+                :data-testid="'picker-use-' + item.piece.id"
+                @click.stop="handlePickSinglePiece(item.piece)"
+              >
+                选用
+              </button>
+            </template>
+          </div>
+        </div>
+
+        <!-- 多选模式底部确认条 -->
+        <div
+          v-if="piecePickerModal.multiMode"
+          style="padding: 10px 18px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--bg-card);"
+        >
+          <button
+            type="button"
+            class="primary-btn"
+            style="min-height: 46px; font-size: 16px;"
+            :disabled="piecePickerModal.selectedIds.length === 0"
+            data-testid="btn-picker-confirm-multi"
+            @click="handleConfirmMultiPickPieces"
+          >
+            选用已勾选的 {{ piecePickerModal.selectedIds.length }} 首
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 底部三栏固定导航（收琴态隐藏，避免与收琴常驻底部操作栏打架） ==================== -->
+    <nav v-if="!(activeTab === 'practice' && practiceStage === 'finishing')" class="bottom-nav" aria-label="主导航">
+      <div class="bottom-nav-inner">
+        <button
+          type="button"
+          class="nav-tab-btn"
+          :class="{ active: activeTab === 'practice' }"
+          data-testid="nav-tab-practice"
+          @click="activeTab = 'practice'"
+        >
+          <span class="nav-icon">🎹</span>
+          <span>练琴</span>
+          <span v-if="draft" class="draft-live-dot" title="有进行中练习"></span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-tab-btn"
+          :class="{ active: activeTab === 'records' }"
+          data-testid="nav-tab-records"
+          @click="activeTab = 'records'"
+        >
+          <span class="nav-icon">📅</span>
+          <span>记录</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-tab-btn"
+          :class="{ active: activeTab === 'mine' }"
+          data-testid="nav-tab-mine"
+          @click="activeTab = 'mine'"
+        >
+          <span class="nav-icon">🗂️</span>
+          <span>我的</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <script type="module" src="./src/app.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch((err) => {
+          console.warn('Service Worker 注册提示:', err);
+        });
+      });
+    }
+  </script>
+</body>
+</html>
